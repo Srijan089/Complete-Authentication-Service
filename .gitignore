@@ -1,0 +1,16 @@
+target/
+.idea/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+.env
+.env.*
+!.env.example
+*.log
+*.key
+*.pem
+*.p12
+*.jks
+.DS_Store
