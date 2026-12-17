@@ -1,0 +1,583 @@
+{
+  "info": {
+    "name": "AuthKit | Token lifecycle",
+    "description": "Run the collection once in order on a local test database with an unused IP window. Use ACCESS_TTL=PT5S to observe expiry. Request scripts keep values in local run variables and disable the automatic cookie jar so previous cookies can be replayed on purpose. Never run with real credentials.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    }
+  ],
+  "item": [
+    {
+      "name": "01  Create a disposable user",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/signup",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.variables.set('email', 'demo-' + pm.variables.replaceIn('{{$guid}}') + '@example.com');",
+              "pm.variables.set('password', pm.variables.replaceIn('{{$guid}}'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(201));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "02  Sign in",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/login",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(200));",
+              "",
+              "const auth = pm.response.json();",
+              "const setCookie = pm.response.headers.get('Set-Cookie') || '';",
+              "pm.test('Bearer access token only in JSON', () => {",
+              "    pm.expect(auth).to.have.keys('accessToken', 'tokenType', 'expiresIn');",
+              "    pm.expect(auth.tokenType).to.eql('Bearer');",
+              "    pm.expect(auth.accessToken.split('.')).to.have.lengthOf(3);",
+              "    pm.expect(auth.expiresIn).to.be.within(1, 900);",
+              "});",
+              "pm.test('Refresh cookie is HttpOnly and scoped', () => {",
+              "    pm.expect(setCookie).to.match(/^authkit_refresh=[A-Za-z0-9_-]{43};/);",
+              "    ['HttpOnly','SameSite=Strict','Path=/api/auth'].forEach(s => pm.expect(setCookie).to.include(s));",
+              "});",
+              "pm.variables.set('access', auth.accessToken);",
+              "pm.variables.set('ttl', auth.expiresIn);",
+              "pm.variables.set('firstCookie', setCookie.split(';')[0]);"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "03  Read my profile",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/me",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access}}"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(200));",
+              "",
+              "const profile = pm.response.json();",
+              "pm.test('Profile exposes only ID and email', () => {",
+              "    pm.expect(profile).to.have.keys('id', 'email');",
+              "    pm.expect(profile.email).to.eql(pm.variables.get('email'));",
+              "});"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "04  Check expiry (waits for TTL up to 10 seconds)",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/me",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access}}"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const seconds = Number(pm.variables.get('ttl'));",
+              "if (seconds <= 10) setTimeout(() => {}, (seconds + 1) * 1000);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(Number(pm.variables.get('ttl')) <= 10 ? 401 : 200));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "05  Rotate the refresh cookie",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/refresh",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Cookie",
+            "value": "{{firstCookie}}"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(200));",
+              "",
+              "const auth = pm.response.json();",
+              "const setCookie = pm.response.headers.get('Set-Cookie') || '';",
+              "pm.test('Bearer access token only in JSON', () => {",
+              "    pm.expect(auth).to.have.keys('accessToken', 'tokenType', 'expiresIn');",
+              "    pm.expect(auth.tokenType).to.eql('Bearer');",
+              "    pm.expect(auth.accessToken.split('.')).to.have.lengthOf(3);",
+              "    pm.expect(auth.expiresIn).to.be.within(1, 900);",
+              "});",
+              "pm.test('Refresh cookie is HttpOnly and scoped', () => {",
+              "    pm.expect(setCookie).to.match(/^authkit_refresh=[A-Za-z0-9_-]{43};/);",
+              "    ['HttpOnly','SameSite=Strict','Path=/api/auth'].forEach(s => pm.expect(setCookie).to.include(s));",
+              "});",
+              "pm.variables.set('access', auth.accessToken);",
+              "pm.variables.set('ttl', auth.expiresIn);",
+              "pm.variables.set('nextCookie', setCookie.split(';')[0]);",
+              "",
+              "pm.test('Cookie changed', () => pm.expect(pm.variables.get('nextCookie')).not.to.eql(pm.variables.get('firstCookie')));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "06  Use the new access token",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/me",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access}}"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(200));",
+              "",
+              "const profile = pm.response.json();",
+              "pm.test('Profile exposes only ID and email', () => {",
+              "    pm.expect(profile).to.have.keys('id', 'email');",
+              "    pm.expect(profile.email).to.eql(pm.variables.get('email'));",
+              "});"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "07  Replay the consumed cookie",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/refresh",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Cookie",
+            "value": "{{firstCookie}}"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "08  Confirm replay revoked the latest cookie",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/refresh",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Cookie",
+            "value": "{{nextCookie}}"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "09  Start an independent session",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/login",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(200));",
+              "",
+              "const auth = pm.response.json();",
+              "const setCookie = pm.response.headers.get('Set-Cookie') || '';",
+              "pm.test('Bearer access token only in JSON', () => {",
+              "    pm.expect(auth).to.have.keys('accessToken', 'tokenType', 'expiresIn');",
+              "    pm.expect(auth.tokenType).to.eql('Bearer');",
+              "    pm.expect(auth.accessToken.split('.')).to.have.lengthOf(3);",
+              "    pm.expect(auth.expiresIn).to.be.within(1, 900);",
+              "});",
+              "pm.test('Refresh cookie is HttpOnly and scoped', () => {",
+              "    pm.expect(setCookie).to.match(/^authkit_refresh=[A-Za-z0-9_-]{43};/);",
+              "    ['HttpOnly','SameSite=Strict','Path=/api/auth'].forEach(s => pm.expect(setCookie).to.include(s));",
+              "});",
+              "pm.variables.set('access', auth.accessToken);",
+              "pm.variables.set('ttl', auth.expiresIn);",
+              "pm.variables.set('logoutCookie', setCookie.split(';')[0]);"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "10  Sign out",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/logout",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Cookie",
+            "value": "{{logoutCookie}}"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(204));",
+              "",
+              "pm.test('Cookie deleted', () => pm.expect(pm.response.headers.get('Set-Cookie')).to.include('Max-Age=0'));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "11  Retry the logged-out cookie",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/refresh",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Cookie",
+            "value": "{{logoutCookie}}"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "12  Login attempt 3 with wrong password",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/login",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"incorrect-{{password}}\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "13  Login attempt 4 with wrong password",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/login",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"incorrect-{{password}}\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "14  Login attempt 5 with wrong password",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/login",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"incorrect-{{password}}\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    },
+    {
+      "name": "15  Block the sixth login even with valid credentials",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/auth/login",
+        "header": [
+          {
+            "key": "X-AuthKit",
+            "value": "1"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Expected HTTP status\", () => pm.response.to.have.status(429));",
+              "",
+              "pm.test('Retry time provided', () => pm.expect(Number(pm.response.headers.get('Retry-After'))).to.be.within(1, 900));",
+              "['access', 'ttl', 'firstCookie', 'nextCookie', 'logoutCookie', 'email', 'password'].forEach(key => pm.variables.unset(key));"
+            ]
+          }
+        }
+      ],
+      "protocolProfileBehavior": {
+        "disableCookies": true
+      }
+    }
+  ]
+}

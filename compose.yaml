@@ -1,0 +1,31 @@
+# Local development only. PostgreSQL is reachable only on this Compose network.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: authkit
+      POSTGRES_USER: authkit
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Generate a .env first}
+    volumes:
+      - authkit-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U authkit -d authkit"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/authkit
+      DB_USER: authkit
+      DB_PASSWORD: ${DB_PASSWORD:?Generate a .env first}
+      JWT_SECRET: ${JWT_SECRET:?Generate a .env first}
+      COOKIE_SECURE: "false"
+      ACCESS_TTL: ${ACCESS_TTL:-PT15M}
+    ports:
+      - "127.0.0.1:8080:8080"
+volumes:
+  authkit-data:
